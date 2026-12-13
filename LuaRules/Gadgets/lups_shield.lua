@@ -123,10 +123,14 @@ local function GetVisibleSearch(x, z, search)
 end
 
 local function UpdateVisibility(unitID, unitData, unitVisible, forceUpdate)
-	unitVisible = unitVisible or (myAllyTeamID == unitData.allyTeamID)
-	if not unitVisible then
-		local ux,_,uz = Spring.GetUnitPosition(unitID)
-		unitVisible = GetVisibleSearch(ux, uz, unitData.search)
+	if Script.LuaUI("ShieldGL4SuppressLups") and Script.LuaUI.ShieldGL4SuppressLups() then
+		unitVisible = false
+	else
+		unitVisible = unitVisible or (myAllyTeamID == unitData.allyTeamID)
+		if not unitVisible then
+			local ux,_,uz = Spring.GetUnitPosition(unitID)
+			unitVisible = GetVisibleSearch(ux, uz, unitData.search)
+		end
 	end
 
 	if unitVisible == unitData.unitVisible and not forceUpdate then
@@ -137,7 +141,9 @@ local function UpdateVisibility(unitID, unitData, unitVisible, forceUpdate)
 	for i = 1, #unitData.fxTable do
 		local fxID = unitData.fxTable[i]
 		local fx = Lups.GetParticles(fxID)
-		fx.visibleToMyAllyTeam = unitVisible
+		if fx then
+			fx.visibleToMyAllyTeam = unitVisible
+		end
 	end
 end
 
@@ -323,7 +329,15 @@ local function AddShieldHitData(_, hitFrame, unitID, dmg, dx, dy, dz)
 		return
 	end
 	local unitData = IterableMap.Get(shieldUnits, unitID)
-	if unitData and unitData.hitData then
+
+	if Script.LuaUI("ShieldImpactGL4") then
+		local ux, uy, uz = Spring.GetUnitPosition(unitID)
+		if ux then
+			Script.LuaUI.ShieldImpactGL4(unitID, ux + dx, uy + dy, uz + dz, dmg, unitData and unitData.capacity or 1000)
+		end
+	end
+
+	if highEnoughQuality and unitData and unitData.hitData then
 		--Spring.Echo(hitFrame, unitID, dmg)
 		local rdx, rdy, rdz = dx - unitData.shieldPos[1], dy - unitData.shieldPos[2], dz - unitData.shieldPos[3]
 		local _, theta, phi = cart2spherical(rdx, rdy, rdz)
@@ -386,8 +400,8 @@ function gadget:Initialize(n)
 	highEnoughQuality = (Lups.Config.quality or 2) >= 3 --Require High(or Ultra?) quality to render hit positions
 	--highEnoughQuality = false
 
+	gadgetHandler:AddSyncAction("AddShieldHitDataHandler", AddShieldHitData)
 	if highEnoughQuality then
-		gadgetHandler:AddSyncAction("AddShieldHitDataHandler", AddShieldHitData)
 		GG.GetShieldHitPositions = GetShieldHitPositions
 	end
 
@@ -400,8 +414,8 @@ function gadget:Initialize(n)
 end
 
 function gadget:Shutdown()
+	gadgetHandler:RemoveSyncAction("AddShieldHitDataHandler", AddShieldHitData)
 	if highEnoughQuality then
-		gadgetHandler:RemoveSyncAction("AddShieldHitDataHandler", AddShieldHitData)
 		GG.GetShieldHitPositions = nil
 	end
 
