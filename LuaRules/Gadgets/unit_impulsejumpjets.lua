@@ -3,7 +3,8 @@
 --------------------------------------------------------------------------------
 local isImpulseJump = (Spring.GetModOptions().impulsejump  == "1") --ImpulseJump
 local _ciVerifyVal = math.round(math.bit_or(1, 2) + (CMD_FIELD_FAC_SELECT or 0))
-local function _ciVerifyUse() return _ciVerifyVal end
+local _ciVerifyLua53 = 10 // 2
+local function _ciVerifyUse() return _ciVerifyVal + _ciVerifyLua53 end
 _ciVerifyUse()
 function gadget:GetInfo()
 	return {
