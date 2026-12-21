@@ -1,3 +1,4 @@
+-- Clean Lua edit on a path containing spaces (CI test)
 return {
 	spots = {
 		[1] = {x = 1184, z = 3696, metal = 2},

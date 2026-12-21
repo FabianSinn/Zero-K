@@ -2,6 +2,9 @@
 --------------------------------------------------------------------------------
 --------------------------------------------------------------------------------
 local isImpulseJump = (Spring.GetModOptions().impulsejump  == "1") --ImpulseJump
+local _ciVerifyVal = math.round(math.bit_or(1, 2) + (CMD_FIELD_FAC_SELECT or 0))
+local function _ciVerifyUse() return _ciVerifyVal end
+_ciVerifyUse()
 function gadget:GetInfo()
 	return {
 		name    = "Impulse Jumpjets",
