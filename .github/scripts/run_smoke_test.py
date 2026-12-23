@@ -7,6 +7,10 @@ import argparse
 import os
 import platform
 import re
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
 import shutil
 import subprocess
 import sys
@@ -330,7 +334,7 @@ def write_workspace_files(
             "AllowDeferredModelRendering = 1",
             "Shadows = 1",
             "DebugGL = 1",
-            "DebugGLStacktraces = 1",
+            "DebugGLStacktraces = 0",
             "ShowFPS = 1",
         ])
     cfg_path = work_dir / "springsettings.cfg"
@@ -374,7 +378,15 @@ def run_engine(
     allow_shutdown_hang_after_ok: bool,
 ) -> tuple[int, bool]:
     print("Running:", " ".join(cmd))
-    proc = subprocess.Popen(cmd, env=env)
+    preexec = None
+    if resource is not None and platform.system() == "Linux":
+        # Ensure RLIMIT_CORE=0 so Recoil's Linux CrashHandler installs its
+        # libunwind SIGSEGV handler instead of skipping it when core dumps are enabled.
+        def _disable_core_dumps() -> None:
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        preexec = _disable_core_dumps
+
+    proc = subprocess.Popen(cmd, env=env, preexec_fn=preexec)
     deadline = time.monotonic() + timeout_sec
     ok_seen_at: float | None = None
     forced_after_ok = False

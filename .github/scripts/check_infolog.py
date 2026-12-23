@@ -19,7 +19,7 @@ class Finding:
 
 
 COMMON_FATAL_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("crash_handler", re.compile(r"\[CrashHandler\]")),
+    ("crash_handler", re.compile(r"\[CrashHandler\]\s*(?:Error|Fatal):")),
     ("segfault", re.compile(r"Segmentation fault|SIGSEGV", re.IGNORECASE)),
     ("access_violation", re.compile(r"Access violation|0xc0000005", re.IGNORECASE)),
     ("skirmish_ai_stacktrace", re.compile(r"This stacktrace indicates a problem")),
