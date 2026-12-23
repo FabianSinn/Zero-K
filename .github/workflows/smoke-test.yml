@@ -1,0 +1,366 @@
+name: Engine & AI Smoke Test
+
+on:
+  pull_request:
+    paths:
+      - "LuaUI/**"
+      - "LuaRules/**"
+      - "LuaIntro/**"
+      - "LuaGaia/**"
+      - "ModelMaterials/**"
+      - "ModelMaterials_GL4/**"
+      - "lups/**"
+      - "shaders/**"
+      - "units/**"
+      - "weapons/**"
+      - "gamedata/**"
+      - "scripts/**"
+      - "modinfo.lua"
+      - "ModOptions.lua"
+      - "EngineOptions.lua"
+      - "LuaAI.lua"
+      - "luaui.lua"
+      - ".github/engine-version.txt"
+      - ".github/workflows/smoke-test.yml"
+      - ".github/scripts/**"
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+    inputs:
+      engine_version:
+        description: "Recoil engine version to test (blank = .github/engine-version.txt)"
+        required: false
+        default: ""
+      chobby_ref:
+        description: "ZeroK-RTS/Chobby ref for deployed Steam CircuitAI binaries/configs"
+        required: false
+        default: "master"
+      map_name:
+        description: "Map name inside script.txt"
+        required: false
+        default: "Fairyland 1.31"
+      map_file:
+        description: "Map archive filename on zero-k.info/content/maps/"
+        required: false
+        default: "fairyland_1.31.sd7"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEFAULT_MAP_NAME: "Fairyland 1.31"
+  DEFAULT_MAP_FILE: "fairyland_1.31.sd7"
+
+jobs:
+  linux-smoke:
+    name: Linux (Chobby CircuitAI + Engine CircuitAI + Mesa llvmpipe GL4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout Zero-K
+        uses: actions/checkout@v4
+        with:
+          path: zk-repo
+
+      - name: Checkout Chobby AI configs and pre-built CircuitAI binaries
+        uses: actions/checkout@v4
+        with:
+          repository: ZeroK-RTS/Chobby
+          ref: ${{ inputs.chobby_ref || 'master' }}
+          path: chobby-repo
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /LuaMenu/configs/gameConfig/zk/aiPrefixFunc.lua
+            /LuaMenu/configs/gameConfig/zk/defaultSettings/configversions.json
+            /LuaMenu/configs/gameConfig/zk/defaultSettings/AI/Skirmish/
+
+      - name: Resolve engine and map versions
+        id: cfg
+        run: |
+          ENGINE_VERSION="${{ inputs.engine_version }}"
+          if [ -z "$ENGINE_VERSION" ]; then
+            ENGINE_VERSION=$(tr -d '[:space:]' < zk-repo/.github/engine-version.txt)
+          fi
+          MAP_NAME="${{ inputs.map_name }}"
+          MAP_FILE="${{ inputs.map_file }}"
+          if [ -z "$MAP_NAME" ]; then MAP_NAME="$DEFAULT_MAP_NAME"; fi
+          if [ -z "$MAP_FILE" ]; then MAP_FILE="$DEFAULT_MAP_FILE"; fi
+
+          ENGINE_URL="https://zero-k.info/engine/linux64/${ENGINE_VERSION}.zip"
+          ENGINE_ETAG=$(curl -fsSI --retry 3 "$ENGINE_URL" | awk -F': ' 'tolower($1)=="etag"{gsub(/["\r\n]/,"",$2); print $2}')
+
+          echo "engine_version=$ENGINE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "engine_url=$ENGINE_URL" >> "$GITHUB_OUTPUT"
+          echo "engine_etag=${ENGINE_ETAG:-none}" >> "$GITHUB_OUTPUT"
+          echo "map_name=$MAP_NAME" >> "$GITHUB_OUTPUT"
+          echo "map_file=$MAP_FILE" >> "$GITHUB_OUTPUT"
+          echo "Testing Linux engine $ENGINE_VERSION (etag=${ENGINE_ETAG:-none}) on $MAP_NAME"
+
+      - name: Install runtime dependencies (Xvfb + Mesa llvmpipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            unzip xvfb libgl1-mesa-dri mesa-utils libopenal1 libsdl2-2.0-0 \
+            libcurl4 libfontconfig1 libfreetype6 libdevil1c2 libunwind8
+
+      - name: Cache shipped engine archive and test map
+        uses: actions/cache@v4
+        id: assets-cache
+        with:
+          path: |
+            engine/
+            maps/
+          key: zk-smoke-linux-${{ steps.cfg.outputs.engine_version }}-${{ steps.cfg.outputs.engine_etag }}-${{ steps.cfg.outputs.map_file }}-v1
+
+      - name: Download exact shipped Linux64 engine + test map
+        if: steps.assets-cache.outputs.cache-hit != 'true'
+        run: |
+          rm -rf engine maps
+          mkdir -p engine maps
+          curl -fsSL --retry 4 --retry-delay 5 "${{ steps.cfg.outputs.engine_url }}" -o engine.zip
+          unzip -q engine.zip -d engine
+          rm -f engine.zip
+          chmod +x engine/spring engine/spring-headless || true
+
+          MAP_FILE="${{ steps.cfg.outputs.map_file }}"
+          if ! curl -fsSL --retry 3 --retry-delay 5 "https://zero-k.info/content/maps/${MAP_FILE}" -o "maps/${MAP_FILE}"; then
+            curl -fsSL --retry 3 --retry-delay 5 "https://springfiles.springrts.com/files/maps/${MAP_FILE}" -o "maps/${MAP_FILE}"
+          fi
+
+      - name: Deploy Chobby Steam CircuitAI binaries and configs
+        id: chobby-ai
+        run: |
+          python3 zk-repo/.github/scripts/deploy_chobby_ai.py \
+            --chobby-dir chobby-repo \
+            --dest-dir chobby-ai \
+            --platform linux64 \
+            --github-output
+
+      - name: Headless Chobby Steam CircuitAI 1v1 (Novice vs Brutal + ldd)
+        id: test-chobby-ai
+        continue-on-error: true
+        run: |
+          python3 zk-repo/.github/scripts/run_smoke_test.py \
+            --game-dir zk-repo \
+            --engine-dir engine \
+            --extra-data-dir chobby-ai \
+            --map-file "maps/${{ steps.cfg.outputs.map_file }}" \
+            --map-name "${{ steps.cfg.outputs.map_name }}" \
+            --work-dir work-headless-chobby \
+            --mode headless \
+            --ai "${{ steps.chobby-ai.outputs.chobby_novice_ai }}" \
+            --ai2 "${{ steps.chobby-ai.outputs.chobby_brutal_ai }}" \
+            --frames 150 \
+            --timeout 180 \
+            --check-ldd \
+            --allowlist zk-repo/.github/scripts/infolog_allowlist.txt \
+            --summary-title "Linux Headless Chobby Steam CircuitAI (${{ steps.cfg.outputs.engine_version }})"
+
+      - name: Headless Engine-Bundled CircuitAI 1v1
+        id: test-engine-ai
+        continue-on-error: true
+        run: |
+          python3 zk-repo/.github/scripts/run_smoke_test.py \
+            --game-dir zk-repo \
+            --engine-dir engine \
+            --map-file "maps/${{ steps.cfg.outputs.map_file }}" \
+            --map-name "${{ steps.cfg.outputs.map_name }}" \
+            --work-dir work-headless-engine \
+            --mode headless \
+            --ai "CircuitAI:stable" \
+            --frames 150 \
+            --timeout 180 \
+            --allowlist zk-repo/.github/scripts/infolog_allowlist.txt \
+            --summary-title "Linux Headless Engine-Bundled CircuitAI (${{ steps.cfg.outputs.engine_version }})"
+
+      - name: Mesa llvmpipe GL4 + LuaUI + CircuitAI smoke test
+        id: test-gl
+        continue-on-error: true
+        run: |
+          python3 zk-repo/.github/scripts/run_smoke_test.py \
+            --game-dir zk-repo \
+            --engine-dir engine \
+            --map-file "maps/${{ steps.cfg.outputs.map_file }}" \
+            --map-name "${{ steps.cfg.outputs.map_name }}" \
+            --work-dir work-gl \
+            --mode gl \
+            --ai "CircuitAI:stable" \
+            --frames 30 \
+            --timeout 240 \
+            --xvfb \
+            --allowlist zk-repo/.github/scripts/infolog_allowlist.txt \
+            --summary-title "Linux Mesa llvmpipe GL4 + LuaUI (${{ steps.cfg.outputs.engine_version }})"
+
+      - name: Upload Linux infologs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: infologs-linux-${{ steps.cfg.outputs.engine_version }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            work-headless-chobby/infolog.txt
+            work-headless-engine/infolog.txt
+            work-gl/infolog.txt
+
+      - name: Enforce all Linux smoke checks passed
+        if: >-
+          steps.test-chobby-ai.outcome == 'failure' ||
+          steps.test-engine-ai.outcome == 'failure' ||
+          steps.test-gl.outcome == 'failure'
+        run: |
+          echo "One or more Linux smoke tests failed:" >&2
+          echo "  Chobby Steam CircuitAI:  ${{ steps.test-chobby-ai.outcome }}" >&2
+          echo "  Engine-Bundled CircuitAI: ${{ steps.test-engine-ai.outcome }}" >&2
+          echo "  Mesa llvmpipe GL4+LuaUI: ${{ steps.test-gl.outcome }}" >&2
+          exit 1
+
+  windows-smoke:
+    name: Windows (Chobby CircuitAI + Engine CircuitAI)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Zero-K
+        uses: actions/checkout@v4
+        with:
+          path: zk-repo
+
+      - name: Checkout Chobby AI configs and pre-built CircuitAI binaries
+        uses: actions/checkout@v4
+        with:
+          repository: ZeroK-RTS/Chobby
+          ref: ${{ inputs.chobby_ref || 'master' }}
+          path: chobby-repo
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /LuaMenu/configs/gameConfig/zk/aiPrefixFunc.lua
+            /LuaMenu/configs/gameConfig/zk/defaultSettings/configversions.json
+            /LuaMenu/configs/gameConfig/zk/defaultSettings/AI/Skirmish/
+
+      - name: Resolve engine and map versions
+        id: cfg
+        shell: pwsh
+        run: |
+          $engineVersion = "${{ inputs.engine_version }}"
+          if ([string]::IsNullOrWhiteSpace($engineVersion)) {
+            $engineVersion = (Get-Content -Raw zk-repo/.github/engine-version.txt).Trim()
+          }
+          $mapName = "${{ inputs.map_name }}"
+          $mapFile = "${{ inputs.map_file }}"
+          if ([string]::IsNullOrWhiteSpace($mapName)) { $mapName = $env:DEFAULT_MAP_NAME }
+          if ([string]::IsNullOrWhiteSpace($mapFile)) { $mapFile = $env:DEFAULT_MAP_FILE }
+
+          $engineUrl = "https://zero-k.info/engine/win64/$engineVersion.zip"
+          $resp = Invoke-WebRequest -Method Head -Uri $engineUrl -UseBasicParsing
+          $etag = ($resp.Headers["ETag"] -replace '["\r\n]', '')
+          if ([string]::IsNullOrWhiteSpace($etag)) { $etag = "none" }
+
+          "engine_version=$engineVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "engine_url=$engineUrl" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "engine_etag=$etag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "map_name=$mapName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "map_file=$mapFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Testing Windows engine $engineVersion (etag=$etag) on $mapName"
+
+      - name: Cache shipped engine archive and test map
+        uses: actions/cache@v4
+        id: assets-cache
+        with:
+          path: |
+            engine/
+            maps/
+          key: zk-smoke-win64-${{ steps.cfg.outputs.engine_version }}-${{ steps.cfg.outputs.engine_etag }}-${{ steps.cfg.outputs.map_file }}-v1
+
+      - name: Download exact shipped Win64 engine + test map
+        if: steps.assets-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          if (Test-Path engine) { Remove-Item -Recurse -Force engine }
+          if (Test-Path maps) { Remove-Item -Recurse -Force maps }
+          New-Item -ItemType Directory -Path engine, maps | Out-Null
+
+          curl.exe -fsSL --retry 4 --retry-delay 5 "${{ steps.cfg.outputs.engine_url }}" -o engine.zip
+          Expand-Archive -Path engine.zip -DestinationPath engine -Force
+          Remove-Item -Force engine.zip
+
+          $mapFile = "${{ steps.cfg.outputs.map_file }}"
+          try {
+            curl.exe -fsSL --retry 3 --retry-delay 5 "https://zero-k.info/content/maps/$mapFile" -o "maps/$mapFile"
+          } catch {
+            curl.exe -fsSL --retry 3 --retry-delay 5 "https://springfiles.springrts.com/files/maps/$mapFile" -o "maps/$mapFile"
+          }
+
+      - name: Deploy Chobby Steam CircuitAI binaries and configs
+        id: chobby-ai
+        shell: pwsh
+        run: |
+          python zk-repo/.github/scripts/deploy_chobby_ai.py `
+            --chobby-dir chobby-repo `
+            --dest-dir chobby-ai `
+            --platform win64 `
+            --github-output
+
+      - name: Headless Chobby Steam CircuitAI 1v1 (Novice vs Brutal)
+        id: test-chobby-ai
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python zk-repo/.github/scripts/run_smoke_test.py `
+            --game-dir zk-repo `
+            --engine-dir engine `
+            --extra-data-dir chobby-ai `
+            --map-file "maps/${{ steps.cfg.outputs.map_file }}" `
+            --map-name "${{ steps.cfg.outputs.map_name }}" `
+            --work-dir work-headless-chobby `
+            --mode headless `
+            --ai "${{ steps.chobby-ai.outputs.chobby_novice_ai }}" `
+            --ai2 "${{ steps.chobby-ai.outputs.chobby_brutal_ai }}" `
+            --frames 150 `
+            --timeout 180 `
+            --allowlist zk-repo/.github/scripts/infolog_allowlist.txt `
+            --summary-title "Windows Headless Chobby Steam CircuitAI (${{ steps.cfg.outputs.engine_version }})"
+
+      - name: Headless Engine-Bundled CircuitAI 1v1
+        id: test-engine-ai
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python zk-repo/.github/scripts/run_smoke_test.py `
+            --game-dir zk-repo `
+            --engine-dir engine `
+            --map-file "maps/${{ steps.cfg.outputs.map_file }}" `
+            --map-name "${{ steps.cfg.outputs.map_name }}" `
+            --work-dir work-headless-engine `
+            --mode headless `
+            --ai "CircuitAI:stable" `
+            --frames 150 `
+            --timeout 180 `
+            --allowlist zk-repo/.github/scripts/infolog_allowlist.txt `
+            --summary-title "Windows Headless Engine-Bundled CircuitAI (${{ steps.cfg.outputs.engine_version }})"
+
+      - name: Upload Windows infologs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: infologs-windows-${{ steps.cfg.outputs.engine_version }}
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            work-headless-chobby/infolog.txt
+            work-headless-engine/infolog.txt
+
+      - name: Enforce all Windows smoke checks passed
+        if: >-
+          steps.test-chobby-ai.outcome == 'failure' ||
+          steps.test-engine-ai.outcome == 'failure'
+        shell: pwsh
+        run: |
+          Write-Error "One or more Windows smoke tests failed: chobby=${{ steps.test-chobby-ai.outcome }}, engine=${{ steps.test-engine-ai.outcome }}"
+          exit 1
