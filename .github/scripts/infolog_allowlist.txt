@@ -1,0 +1,3 @@
+# Optional regex allowlist for known-benign infolog.txt lines during CI smoke tests.
+# One Python regular expression per line; blank lines and '#' comments are ignored.
+# Keep this list empty or minimal and document why any entry exists.

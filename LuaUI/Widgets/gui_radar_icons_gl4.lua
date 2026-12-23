@@ -252,8 +252,7 @@ void main()
 	
 	float buildprogress = uni[instData.y].userDefined[0].x;
 	if (buildprogress > 0) {
-		float simFrame = (timeInfo.x + timeInfo.w);
-		vColor = vColor * mix(1.0, ((sin(simFrame * 0.24) + 1.0) * 0.15 + 0.7), min(1.0, buildprogress*1000.0));
+		vColor = vColor * mix(1.0, ((sin(timeInfo.y * 7.2) + 1.0) * 0.15 + 0.7), min(1.0, buildprogress*1000.0));
 	}
 	vColor.a = alpha;
 }
